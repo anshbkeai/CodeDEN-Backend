@@ -2,10 +2,15 @@ package com.leetcode.leetcode.JudgeService;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.stereotype.Service;
@@ -22,64 +27,56 @@ public class CoderExecutorService {
 
     }
 
-    public  String  runCode(Language  language,  String  code,String input) {
-        String  filename   = "Main." + getFilextension(language);
-        saveFile(filename, code);
-        String  runcommand   =  getCommand(language);
+    FileAttribute<?> attr = PosixFilePermissions.asFileAttribute(
+        PosixFilePermissions.fromString("rwxr-x---")
+    );
 
-        return  executeCommand(runcommand, input);
+
+    public  String  runCode(Language  language,  String  code,String input, String submissionId) throws IOException {
+        String  filename   = "Main." + getFilextension(language);
+        //saveFile(filename, code);
+        Path path = createDrirectory(filename, code, input, submissionId);
+        String[]  runcommand   =  getDockerCommandByLanguage(language,path);
+
+        return  executeCommand(runcommand, path);
     }
 
-    private  String executeCommand(String  command, String  input) {
-        log.info("Inout  Recivedd "+ input);
+    private  String executeCommand(String[]  command, Path path) {
          StringBuilder  sb  =  new  StringBuilder();
         try { //  this  we  cna  hvae  about  to  create the   Sandbox an  rjn  that  code
-            ProcessBuilder  pb =  new ProcessBuilder("/bin/sh", "-c" , command);
-            pb.redirectErrorStream(true);
-            Process  process   =  pb.start();
-            Thread   thread   =  new  Thread( () -> {
-                try(BufferedWriter  writer   = new  BufferedWriter(new  OutputStreamWriter(process.getOutputStream()))) {
-                      
-                    for(String   ch  :  input.split(",")) {
-                        writer.write(ch);
-                        writer.newLine();
-                    }
-                  
-                    writer.flush();
+            log.info(command.toString());
 
-                } catch (IOException e1) {
-                                    // TODO Auto-generated catch block
-                                    e1.printStackTrace();
-                                }
-                try (BufferedReader  reader =  new BufferedReader(new  InputStreamReader(process.getInputStream()))){
-                    String  line;
-                    while((line  = reader.readLine())  != null) {
-                    // line  =  reader.readLine();
-                       // System.out.println("Output  from th e  File "+line);
-                       //log.info("Output  form  the   User  COde  "+line);   
-                        sb.append(line).append("\n");
-                    }
-                
-                
-                } catch (IOException e) {
-                                    // TODO Auto-generated catch block
-                                    e.printStackTrace();
-                                } 
-            });
-            thread.start();
-            boolean found  =  process.waitFor(10, TimeUnit.SECONDS); //  gvae  to10  chaneg  harcode  
-            if(!found) {
-                process.destroy();
-                System.out.println("Process  Destroyed TLE  ERROE");
-                thread.interrupt(); // Stop safely using a flag
- 
-                return  "TLE ERROR";
+            ProcessBuilder pb = new ProcessBuilder(command);
+            
+            // Redirect error stream so we can catch compilation errors
+            pb.redirectErrorStream(true); 
+            Process process = pb.start();
+
+            // 4. TLE (Time Limit Exceeded) ENFORCEMENT
+            boolean finishedInTime = process.waitFor(5, TimeUnit.SECONDS);
+            
+            if (!finishedInTime) {
+                process.destroyForcibly();
+                return "TLE: Time Limit Exceeded";
             }
-            thread.join();
+
+            // 5. CAPTURE OUTPUT
+            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+            StringBuilder output = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                output.append(line).append("\n");
+            }
+
+            return output.toString().trim();
+            
             
         }
         catch(Exception  e) {
 
+        }
+        finally {
+            deleteDirectory(path.toFile());
         }
        // System.out.println(sb.toString());
        log.info("FInal  Output  recived"+sb.toString());
@@ -100,32 +97,85 @@ public class CoderExecutorService {
                 return ".txt";
         }
     }
-    private  String  getCommand(Language language) {
-       if(language.equals(Language.Java)){
-        return  "javac Main.java &&  java Main";
-       }
-       else if(language.equals(Language.Cpp)) {
-        return  "g++ Main.cpp -o Main &&  ./Main";
-       }
-       else if(language.equals(Language.Python) ) {
-        return  "python3 Main.py";
-       }
-       else {
-        return "node  Main.js"; 
-       }
-    } 
-
-    private  void  saveFile(String  filename  ,String  code) {
-        try(FileWriter  writer   =  new FileWriter(filename)) {
-            writer.write(code);
-            log.info(filename+" Save  Succesfully  ");
-        } catch (IOException e) {
-            // TODO Auto-generated catch block
-            e.printStackTrace();
-            //  Code  Filaed  to  Run  Try  again  After  SOome  Time ;
-        }
+   
+    private  Path  createDrirectory(String  filename  ,String  code, String input , String submissionId) throws IOException {
+        Path tempDir = Files.createTempDirectory("submission_"+submissionId , attr);
+        File sourceFile = new File(tempDir.toFile(), filename);
+        Files.writeString(sourceFile.toPath(), code);
+            
+        File inputFile = new File(tempDir.toFile(), "input.txt");
+        Files.writeString(inputFile.toPath(), input);
         
+        return tempDir;
     }
 
+    private String[] getDockerCommandByLanguage(Language language , Path path) {
+        String[] javaCommand = {
+                "docker", "run", "--rm",             // --rm means delete container immediately after running
+                "--network", "none",                 // SECURITY: No internet access for the user's code
+                "--memory", "256m",                  // SECURITY: Max 256MB RAM (prevents fork bombs/OOM)
+                "--cpus", "0.5",                     // SECURITY: Max half a CPU core
+                "-v", path.toAbsolutePath() + ":/app", // Mount the temp dir
+                "-w", "/app",                        // Set working directory to /app
+                "eclipse-temurin:17-jdk",                 // Use a tiny, fast Java image
+                "sh", "-c", "javac Main.java && java Main < input.txt" // Compile and run, feeding input.txt
+            };
 
+        String[] pythonCommand = {
+            "docker", "run", "--rm",
+            "--network", "none",
+            "--memory", "128m",
+            "--cpus", "0.5",
+            "-v", path.toAbsolutePath() + ":/app",
+            "-w", "/app",
+            "python:3.12-alpine",
+            "sh", "-c",
+            "python Main.py < input.txt"
+        };
+        String[] cppCommand = {
+            "docker", "run", "--rm",
+            "--network", "none",
+            "--memory", "128m",
+            "--cpus", "0.5",
+            "-v", path.toAbsolutePath() + ":/app",
+            "-w", "/app",
+            "gcc:13",
+            "sh", "-c",
+            "g++ Main.cpp -o Main && ./Main < input.txt"
+        };
+        String[] jsCommand = {
+            "docker", "run", "--rm",
+            "--network", "none",
+            "--memory", "128m",
+            "--cpus", "0.5",
+            "-v", path.toAbsolutePath() + ":/app",
+            "-w", "/app",
+            "node:20-alpine",
+            "sh", "-c",
+            "node Main.js < input.txt"
+        };
+
+       switch (language) {
+        case Java:
+                return javaCommand;
+            case Cpp:
+                return cppCommand;
+            case  Python:
+                return pythonCommand;
+            case JavaScript:
+                return jsCommand;
+            default:
+                return new String[]{".txt"};
+       }
+    }
+
+    private void deleteDirectory(File directoryToBeDeleted) {
+        File[] allContents = directoryToBeDeleted.listFiles();
+        if (allContents != null) {
+            for (File file : allContents) {
+                deleteDirectory(file);
+            }
+        }
+        directoryToBeDeleted.delete();
+    }
 }
