@@ -1,6 +1,8 @@
 package com.leetcode.leetcode.JudgeService;
 
+import java.io.IOException;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,28 +70,41 @@ public class TestCaseExecutorService {
         List<TestCases>  testCases_list  =  testCasesRepositry.findByProblem(problem);
 
        // log.info(testCases_list.stream().toString());
+       StringBuilder  input = new StringBuilder();
+       StringBuilder  output = new StringBuilder();
+       int cnt = 0;
+       
+       for(TestCases testCases : testCases_list) {
+            String result = Arrays.stream(testCases.getTestcase_input().split(","))
+                      .map(String::trim)
+                      .collect(java.util.stream.Collectors.joining(" "));
 
-        int  count  = 0;
-        for(TestCases  testCases :  testCases_list) {
-            String inuput  =  testCases.getTestcase_input();
-            String expected_output = testCases.getTestcase_output();
+            String result1 = Arrays.stream(testCases.getTestcase_output().split(","))
+                      .map(String::trim)
+                      .collect(java.util.stream.Collectors.joining(" "));
+            input.append(result).append("\n");
+            output.append(result1).append("\n");
+            cnt++;
+       }
+       output.deleteCharAt(output.length()-1);
+       input.insert(0,""+cnt+"\n");
+       log.info(input.toString());
 
-            log.info("Input "+inuput+" Output "+expected_output);
-           // String  output =  coderex.exutue()
-           String output  =  coderExecutorService.runCode(submission.getLanguage(), submission.getCode(), inuput);
-           log.info("Ouput  Recived  "+output+ " "+output.trim().equals(expected_output.trim()));
-            if(output.trim().equals(expected_output.trim())) count++;
-            map.put(testCases.getTestcase_id(),output);
-        }
+       try {
+        String outputDocker = coderExecutorService.runCode(submissionDto.getLanguage(), submissionDto.getCode(), input.toString(), submission.getSubmission_id());
         
-        if(count  ==  testCases_list.size()) {
-            submission.setResults("Passed");
-            map.put("Results:","Passed");
-        }
-        else {
-            submission.setResults("Failed");
-            map.put("Results:","Failed");
-        }
+        log.info(outputDocker + " \n" + output.toString());
+        map.put("outputDocker", outputDocker);
+       if((outputDocker.equals(output.toString()))) map.put("Result", "Passed");
+       else map.put("Result", "Failed");
+    } catch (IOException e) {
+        // TODO Auto-generated catch block
+        e.printStackTrace();
+    }
+
+
+
+        
         //Save  Submission 
         submissionRepositry.save(submission);
         Coder  coder =  coderRepositry.findByEmail(email).get();
